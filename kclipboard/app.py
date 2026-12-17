@@ -1460,12 +1460,18 @@ class Controller(QObject):
             ident = self._ident(action)
             self._gdbus("doRegister", ident)
             default = self._keycode(DEFAULT_CONFIG[cfg_key])
-            self._gdbus("setShortcut", ident, f"@ai [{default}]" if default else "@ai []", "uint32 5")
+            # flag 1 = IsDefault only. Adding NoAutoloading (4) here would also overwrite
+            # the user's active key with the default, wiping e.g. a custom emoji key.
+            self._gdbus("setShortcut", ident, f"@ai [{default}]" if default else "@ai []", "uint32 1")
             # flag 2 = SetPresent: KGlobalAccel keeps a shortcut the user saved earlier
             # (here or in System Settings) and only falls back to ours on first run.
             code = self._keycode(self.config.get(cfg_key))
             self._gdbus("setShortcut", ident, f"@ai [{code}]" if code else "@ai []", "uint32 2")
-            if action == "toggle" and not self.current_shortcut(action):
+            live = self.current_shortcut(action)
+            if live != (self.config.get(cfg_key) or ""):   # changed in System Settings
+                self.config[cfg_key] = live
+                self.save_config()
+            if action == "toggle" and not live:
                 msg = tr("shortcut_failed").format(key=self.config.get(cfg_key) or "?")
                 print(msg, file=sys.stderr)
                 if self.tray:
