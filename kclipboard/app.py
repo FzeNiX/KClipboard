@@ -70,6 +70,7 @@ DEFAULT_CONFIG = {
     "persist_history": True,
     "terminal_paste": True,        # Ctrl+Shift+V when the target window is a terminal
     "restore_after_emoji": True,   # put the previous clipboard back after inserting a glyph
+    "keep_clipboard": True,        # re-offer the latest item when the copying app quits
     "recent_emoji": [],
     "skin_tone": 0,
 }
@@ -155,6 +156,11 @@ STRINGS = {
     "restore_after_emoji": ("Restore clipboard after emoji", "Khôi phục clipboard sau khi chèn emoji"),
     "restore_after_emoji_desc": ("Inserting an emoji or symbol won't replace what you copied",
                                  "Chèn emoji hay ký hiệu sẽ không ghi đè thứ bạn đã sao chép"),
+    "keep_clipboard": ("Keep clipboard when the app closes", "Giữ clipboard khi ứng dụng đóng"),
+    "keep_clipboard_desc": ("Ctrl+V still works after the app you copied from quits "
+                            "(e.g. Spectacle)",
+                            "Vẫn Ctrl+V được sau khi ứng dụng bạn sao chép đã thoát "
+                            "(ví dụ Spectacle)"),
     "paste_delay": ("Paste delay", "Độ trễ khi dán"),
     "paste_delay_desc": ("Raise it if items sometimes fail to paste",
                          "Tăng lên nếu đôi khi dán không thành công"),
@@ -304,6 +310,7 @@ class History(QObject):
 class ClipService(QObject):
     text_copied = pyqtSignal(str, object)     # text, html
     image_copied = pyqtSignal(str, str)       # path, mime
+    cleared = pyqtSignal()                    # clipboard became empty
     status = pyqtSignal(str)
 
     def __init__(self):
@@ -340,6 +347,8 @@ class ClipService(QObject):
                 self.text_copied.emit(ev["text"], ev.get("html"))
             elif kind == "image":
                 self.image_copied.emit(ev["path"], ev.get("mime", "image/png"))
+            elif kind == "cleared":
+                self.cleared.emit()
             elif kind == "ready":
                 self._restarts = 0
                 self.status.emit("ready:" + ev.get("protocol", ""))
@@ -1008,6 +1017,7 @@ class SettingsPage(QWidget):
         self._section(tr("sec_paste"))
         self._switch("terminal_paste", tr("terminal_paste"), tr("terminal_paste_desc"))
         self._switch("restore_after_emoji", tr("restore_after_emoji"), tr("restore_after_emoji_desc"))
+        self._switch("keep_clipboard", tr("keep_clipboard"), tr("keep_clipboard_desc"))
         self._spin("paste_delay_ms", tr("paste_delay"), 50, 2000, 10, suffix=" ms",
                    desc=tr("paste_delay_desc"))
 
@@ -1289,6 +1299,7 @@ class Controller(QObject):
         self.clip = ClipService()
         self.clip.text_copied.connect(self._on_text)
         self.clip.image_copied.connect(self._on_image)
+        self.clip.cleared.connect(self._on_cleared)
         self.popup = Popup(self)
         self.history.changed.connect(self._history_changed)
         self._ydotool = shutil.which("ydotool")
@@ -1351,7 +1362,7 @@ class Controller(QObject):
 
     def _on_image(self, path, mime):
         if not self.config["save_images"]:
-            self.current = None
+            self.current = False      # something we chose not to keep: don't restore over it
             if not any(i.get("path") == path for i in self.history.items):
                 try:
                     os.remove(path)
@@ -1359,6 +1370,19 @@ class Controller(QObject):
                     pass
             return
         self.current = self.history.add({"kind": "image", "path": path, "mime": mime})
+
+    def _on_cleared(self):
+        """The copying app quit, taking the clipboard with it: serve the latest item."""
+        if not self.config["keep_clipboard"]:
+            return
+        item = self.current
+        if item is False:
+            return
+        if item is None and self.history.items:     # e.g. empty clipboard after a reboot
+            item = max(self.history.items, key=lambda i: i.get("ts", 0))
+        if item is not None:
+            self.clip.set(item)
+            self.current = item
 
     def _history_changed(self):
         if self.popup.isVisible() and self.popup.current == "clipboard":

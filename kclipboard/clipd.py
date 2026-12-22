@@ -9,6 +9,7 @@ Protocol with the parent process (JSON lines):
   stdout events:  {"event": "ready", "protocol": "..."}
                   {"event": "text", "text": "...", "html": "..."|null}
                   {"event": "image", "path": "...", "mime": "image/png"}
+                  {"event": "cleared"}   (the selection became empty, e.g. its app quit)
                   {"event": "error", "msg": "..."}
   stdin commands: {"cmd": "set", "text": "...", "html": "..."}      (html optional)
                   {"cmd": "set", "image": "/path", "mime": "image/png"}
@@ -160,6 +161,7 @@ class ClipDaemon:
         self.globals = {}
         self.offers = {}           # offer proxy -> list of mime types
         self.pending = None        # newest selection offer not yet processed
+        self.cleared = False       # selection went empty since the last loop turn
         self.source = None         # our own data source (if we own the selection)
         self.source_data = {}
 
@@ -216,6 +218,9 @@ class ClipDaemon:
         if self.pending and self.pending != offer:
             self._destroy_offer(self.pending)
         self.pending = offer or None
+        # NULL = nobody owns the clipboard any more: on Wayland that happens when the
+        # app that copied quits (e.g. Spectacle with "quit after copy").
+        self.cleared = not offer
 
     def _on_primary(self, _data, _dev, offer):
         if offer and offer != self.pending:
@@ -291,6 +296,8 @@ class ClipDaemon:
                                any(m.startswith("text/uri-list") for m in mimes)):
                 # pure image copy (screenshots, "copy image" in browsers, ...)
                 data = self._receive(offer, image_mime, MAX_IMAGE)
+                if data and image_mime == "image/png" and not data.endswith(b"IEND\xaeB`\x82"):
+                    data = None   # source quit mid-transfer: don't keep a truncated PNG
                 if data:
                     digest = hashlib.sha1(data).hexdigest()[:20]
                     path = os.path.join(self.image_dir, f"{digest}.{IMAGE_EXT[image_mime]}")
@@ -352,6 +359,9 @@ class ClipDaemon:
             if self.pending:
                 self.process_pending()
                 continue
+            if self.cleared:
+                self.cleared = False
+                emit({"event": "cleared"})
             lib.wl_display_flush(self.display)
             rl, _, _ = select.select([self.fd, stdin], [], [])
             if self.fd in rl and lib.wl_display_dispatch(self.display) < 0:
