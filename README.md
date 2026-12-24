@@ -3,6 +3,7 @@
 Trình quản lý clipboard cho KDE Plasma 6 trên Wayland, theo kiểu **Win + V** của Windows 11.
 
 - **Lịch sử clipboard**: văn bản (giữ cả định dạng HTML) và hình ảnh; ghim, xóa, xóa tất cả (giữ mục đã ghim); lưu lại sau khi khởi động lại máy.
+- **Ẩn mật khẩu**: menu `⋯` → *Ẩn như mật khẩu* để mục chỉ hiện dạng `Pa***secret***`, dán vẫn ra nội dung gốc. Đây chỉ là che trên màn hình: nội dung vẫn nằm dạng văn bản thường trong `history.json` (chỉ tài khoản của bạn đọc được).
 - **Dán khi chọn (paste on select)**: bấm vào một mục → popup đóng lại và nội dung được dán ngay vào ứng dụng trước đó. Tự dùng `Ctrl+Shift+V` khi cửa sổ đích là terminal (Konsole, kitty, Alacritty…).
 - **Đi theo chuột (follow mouse)**: popup mở ngay tại con trỏ chuột, tự lật lên trên hoặc dịch sang khi gần mép màn hình.
 - **Tab Emoji** (hơn 1.800 emoji, tìm kiếm cả tiếng Anh lẫn tiếng Việt, chọn màu da, mục dùng gần đây), **Kaomoji** và **Ký hiệu**. Khi chèn emoji, nội dung clipboard cũ của bạn được khôi phục ngay sau đó, giống Win11.

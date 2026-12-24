@@ -10,6 +10,7 @@ Pieces:
   * KGlobalAccel  - global shortcut (Meta+V by default)
 """
 import ast
+import html
 import json
 import os
 import re
@@ -63,6 +64,7 @@ DEFAULT_CONFIG = {
     ],
     "language": "auto",            # "auto" (follow system), "vi" or "en"
     "theme": "auto",               # "auto", "light" or "dark"
+    "emoji_font": "auto",          # "auto" (fontconfig's default) or a font family name
     "position": "mouse",           # "mouse" (open under the cursor) or "center"
     "default_tab": "clipboard",    # "clipboard", "emoji" or "last"
     "last_tab": "clipboard",
@@ -78,7 +80,34 @@ DEFAULT_CONFIG = {
 SHADOW = 12          # px of transparent margin used for the drop shadow
 RADIUS = 8.0
 WIDTH, HEIGHT = 372, 480
-EMOJI_FONT = "Noto Color Emoji"
+EMOJI_FONT = "Noto Color Emoji"    # both replaced by set_emoji_font() at startup
+EMOJI_SCALE = 1.0
+
+
+def _fc(*cmd):
+    try:
+        return subprocess.run(cmd, capture_output=True, text=True, timeout=5).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+
+
+def emoji_fonts():
+    """Installed colour emoji font families."""
+    out = _fc("fc-list", "-f", "%{family[0]}\n", ":color=true:charset=1f600")
+    return sorted({f for f in out.splitlines() if f})
+
+
+def set_emoji_font(choice):
+    global EMOJI_FONT, EMOJI_SCALE
+    if choice == "auto" or choice not in emoji_fonts():
+        choice = _fc("fc-match", "-f", "%{family[0]}", "emoji") or "Noto Color Emoji"
+    EMOJI_FONT = choice
+    # Fonts draw emoji at different sizes for the same font size (Apple's are much
+    # smaller than Noto's), so normalize on the width of one emoji.
+    font = QFont(choice)
+    font.setPixelSize(100)
+    width = QFontMetrics(font).horizontalAdvance("😀")
+    EMOJI_SCALE = min(2.0, max(0.5, 106 / width)) if width else 1.0
 
 # ---------------------------------------------------------------- i18n
 def _resolve_language(lang):
@@ -113,6 +142,8 @@ STRINGS = {
               "Lịch sử bảng nhớ tạm sẽ hiện ở đây.\nHãy sao chép thứ gì đó để bắt đầu."),
     "pin": ("Pin", "Ghim"),
     "unpin": ("Unpin", "Bỏ ghim"),
+    "mask": ("Mask as secret", "Ẩn như mật khẩu"),
+    "unmask": ("Unmask", "Hiện lại nội dung"),
     "delete": ("Delete", "Xóa"),
     "copy_only": ("Copy (don't paste)", "Chỉ sao chép (không dán)"),
     "paste_plain": ("Paste as plain text", "Dán dạng văn bản thuần"),
@@ -145,6 +176,7 @@ STRINGS = {
     "opt_auto": ("System", "Theo hệ thống"),
     "theme_light": ("Light", "Sáng"),
     "theme_dark": ("Dark", "Tối"),
+    "emoji_font": ("Emoji style", "Bộ emoji"),
     "max_items": ("Items to keep", "Số mục lưu tối đa"),
     "max_items_desc": ("Pinned items don't count", "Không tính các mục đã ghim"),
     "save_images": ("Save images", "Lưu hình ảnh"),
@@ -193,7 +225,10 @@ def load_json(path, default):
 def save_json(path, data):
     os.makedirs(os.path.dirname(path), exist_ok=True)
     tmp = path + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as fh:
+    # owner-only: the history may contain passwords
+    with open(tmp, "w", encoding="utf-8",
+              opener=lambda f, flags: os.open(f, flags, 0o600)) as fh:
+        os.fchmod(fh.fileno(), 0o600)
         json.dump(data, fh, ensure_ascii=False)
     os.replace(tmp, path)
 
@@ -299,6 +334,12 @@ class History(QObject):
             self._trim()
             self._touch()
 
+    def toggle_secret(self, item_id):
+        item = self.find(item_id)
+        if item:
+            item["secret"] = not item.get("secret")
+            self._touch()
+
     def clear(self):
         for item in [i for i in self.items if not i.get("pinned")]:
             self.items.remove(item)
@@ -394,11 +435,13 @@ class Theme:
             self.card, self.card_border = "#2d2d2d", "rgba(255,255,255,0.06)"
             self.hover, self.text, self.sub = "#383838", "#ffffff", "#c8c8c8"
             self.btn_hover = "rgba(255,255,255,0.08)"
+            self.secret, self.secret_bg = "#ff99a4", "#4a2c30"
         else:
             self.bg, self.border = QColor(243, 243, 243, 252), QColor(0, 0, 0, 30)
             self.card, self.card_border = "#ffffff", "rgba(0,0,0,0.07)"
             self.hover, self.text, self.sub = "#f6f6f6", "#1b1b1b", "#5f5f5f"
             self.btn_hover = "rgba(0,0,0,0.06)"
+            self.secret, self.secret_bg = "#d13b4a", "#fde7e9"
 
     def icon(self, names, size=18, checked_accent=False):
         """Theme icon tinted to our text colour (the system icon theme may not match a
@@ -445,16 +488,19 @@ class Theme:
         QKeySequenceEdit QLineEdit {{ background: {self.btn_hover}; padding: 4px 8px; }}
         QToolButton#tab, QToolButton#tabemoji {{ border: none; border-radius: 5px;
                            padding: 0px; font-size: 12pt; }}
-        QToolButton#tabemoji {{ font-family: '{EMOJI_FONT}'; font-size: 14pt; }}
+        QToolButton#tabemoji {{ font-family: '{EMOJI_FONT}';
+                           font-size: {14 * EMOJI_SCALE:.1f}pt; }}
         QToolButton#tab:hover, QToolButton#tabemoji:hover {{ background: {self.btn_hover}; }}
         QToolButton#tab:checked, QToolButton#tabemoji:checked {{
                            background: {self.btn_hover}; border-bottom: 3px solid {a}; }}
         QToolButton::menu-indicator {{ image: none; width: 0px; }}
-        QListWidget#emojigrid {{ font-family: '{EMOJI_FONT}'; font-size: 22px; }}
+        QListWidget#emojigrid {{ font-family: '{EMOJI_FONT}';
+                           font-size: {round(22 * EMOJI_SCALE)}px; }}
         QListWidget#symgrid {{ font-size: 15pt; }}
         QListWidget#kaogrid {{ font-size: 10.5pt; }}
         QToolButton#cat {{ border: none; border-radius: 5px; padding: 2px;
-                           font-family: '{EMOJI_FONT}'; font-size: 13pt;
+                           font-family: '{EMOJI_FONT}';
+                           font-size: {13 * EMOJI_SCALE:.1f}pt;
                            min-width: 30px; min-height: 30px; }}
         QToolButton#cat:hover {{ background: {self.btn_hover}; }}
         QToolButton#cat:checked {{ background: {self.btn_hover};
@@ -510,6 +556,17 @@ def text_preview(text, max_lines=4, max_chars=220):
     return "\n".join(out) + (" …" if truncated else "")
 
 
+def secret_preview(text):
+    """What a masked item shows (rich text). Only the display changes, pasting uses the
+    real text."""
+    text = text.strip()
+    # short secrets (PINs...) would give away too much with a visible prefix
+    prefix = html.escape(text[:2]) if len(text) >= 8 else ""
+    theme = Theme.current
+    return (f'{prefix}<span style="color:{theme.secret}; background-color:{theme.secret_bg};">'
+            "***secret***</span>")
+
+
 class ItemCard(QFrame):
     clicked = pyqtSignal(str)
     menu_requested = pyqtSignal(str, object)
@@ -543,8 +600,9 @@ class ItemCard(QFrame):
                 label.setPixmap(pix)
             label.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
         else:
-            label = QLabel(text_preview(item["text"]))
-            label.setTextFormat(Qt.TextFormat.PlainText)
+            secret = item.get("secret")
+            label = QLabel(secret_preview(item["text"]) if secret else text_preview(item["text"]))
+            label.setTextFormat(Qt.TextFormat.RichText if secret else Qt.TextFormat.PlainText)
             label.setWordWrap(True)
             fm = QFontMetrics(label.font())
             label.setMaximumHeight(fm.lineSpacing() * 4 + 4)
@@ -664,6 +722,9 @@ class ClipboardPage(QWidget):
             menu.addAction(tr("paste_plain"), lambda: self.ctrl.paste_item(item_id, plain=True))
         menu.addAction(tr("unpin") if item.get("pinned") else tr("pin"),
                        lambda: self.ctrl.history.toggle_pin(item_id))
+        if item["kind"] == "text":
+            menu.addAction(tr("unmask") if item.get("secret") else tr("mask"),
+                           lambda: self.ctrl.history.toggle_secret(item_id))
         menu.addSeparator()
         menu.addAction(tr("delete"), lambda: self.ctrl.history.remove(item_id))
         menu.exec(pos)
@@ -794,7 +855,7 @@ class EmojiPage(QWidget):
         tone_menu = QMenu(self)
         for idx, tone in enumerate(glyphs.SKIN_TONES):
             act = tone_menu.addAction("✋" + tone)
-            act.setFont(QFont(EMOJI_FONT, 14))
+            act.setFont(QFont(EMOJI_FONT, round(14 * EMOJI_SCALE)))
             act.triggered.connect(lambda _=False, i=idx: self.set_tone(i))
         self.tone_btn.setMenu(tone_menu)
         top.addWidget(self.tone_btn)
@@ -1005,6 +1066,9 @@ class SettingsPage(QWidget):
                     [("auto", tr("opt_auto")), ("vi", "Tiếng Việt"), ("en", "English")])
         self._combo("theme", tr("theme"),
                     [("auto", tr("opt_auto")), ("light", tr("theme_light")), ("dark", tr("theme_dark"))])
+        self._combo("emoji_font", tr("emoji_font"),
+                    [("auto", tr("opt_auto"))] +
+                    [(f, f.replace(" Color Emoji", "")) for f in emoji_fonts()])
 
         self._section(tr("sec_history"))
         self._spin("max_items", tr("max_items"), 5, 500, 5, desc=tr("max_items_desc"))
@@ -1300,6 +1364,7 @@ class Controller(QObject):
         self.clip.text_copied.connect(self._on_text)
         self.clip.image_copied.connect(self._on_image)
         self.clip.cleared.connect(self._on_cleared)
+        set_emoji_font(cfg["emoji_font"])
         self.popup = Popup(self)
         self.history.changed.connect(self._history_changed)
         self._ydotool = shutil.which("ydotool")
@@ -1323,9 +1388,11 @@ class Controller(QObject):
             self.history.set_persist(value)
         elif key == "position":
             self._load_kwin_script()
-        elif key in ("language", "theme"):
+        elif key in ("language", "theme", "emoji_font"):
             if key == "language":
                 set_language(value)
+            elif key == "emoji_font":
+                set_emoji_font(value)
             QTimer.singleShot(0, self.rebuild_ui)
 
     def rebuild_ui(self):
@@ -1580,6 +1647,7 @@ def main():
     app.setApplicationName(APP_ID)
     app.setApplicationDisplayName(APP_NAME)
     app.setQuitOnLastWindowClosed(False)
+    app.setQuitLockEnabled(False)     # else a finished background job can end the app while hidden
     bus = QDBusConnection.sessionBus()
     if not bus.isConnected():
         print("No D-Bus session bus", file=sys.stderr)
